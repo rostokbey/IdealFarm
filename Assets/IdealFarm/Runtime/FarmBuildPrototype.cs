@@ -11,16 +11,16 @@ namespace IdealFarm
     {
         [Serializable] public class Item { public string name, product; public int price, seconds; public GameObject prefab; }
         [Serializable] public class Placed { public int type,x,z; public long ready,last,fedUntil,fertUntil; public float work; public long craftReady, qualityUntil; public int craftRecipe=-1, craftCount; }
-        [Serializable] public class Save { public int profession=-1,money=1200,stock,xp; public int[] inventory=new int[19]; public List<Placed> placed=new List<Placed>(); public VillageLedger village; public List<MarketOrder> orders=new List<MarketOrder>(); public long day=-1,foodUntil,jamUntil,cheeseUntil,butterUntil,candleUntil; public int feedBought,fertBought, dailyMask; }
+        [Serializable] public class Save { public int profession=-1,money=1200,stock,xp; public int[] inventory=new int[20]; public List<Placed> placed=new List<Placed>(); public VillageLedger village; public List<MarketOrder> orders=new List<MarketOrder>(); public long day=-1,villageJoinAfter,foodUntil,jamUntil,cheeseUntil,butterUntil,candleUntil; public int feedBought,fertBought, dailyMask; }
         public FarmPlotModule farm;
         public FarmPlayer player;
         public Item[] items;
         const string OldKey="IdealFarm.CustomFarm.Prototype.v1", PreviousKey="IdealFarm.CustomFarm.Prototype.v2", Key="IdealFarm.CustomFarm.Prototype.v3";
         const float Grid=5f;
         const int Feed=8, Fert=9;
-        static readonly int[] Jobs={0,0,0,1,1,2,2,3,3,1,1,0,2,1,2};
-        static readonly string[] Names={"Kırmızı elma","Yeşil elma","Armut","Buğday","Ot","Yumurta","Süt","Bal","Yem","Gübre","Balmumu","Kaliteli yem","Kaliteli gübre","Un","Ballı reçel","Ballı ekmek","Peynir","Tereyağı","Mum"};
-        static readonly int[] Sale={20,22,25,18,10,25,40,35,8,12,18,28,38,30,190,180,110,115,65};
+        static readonly int[] Jobs={0,0,0,1,1,2,2,3,3,1,1,0,2,1,2,3,3};
+        static readonly string[] Names={"Kırmızı elma","Yeşil elma","Armut","Buğday","Ot","Yumurta","Süt","Bal","Yem","Gübre","Balmumu","Kaliteli yem","Kaliteli gübre","Un","Ballı reçel","Ballı ekmek","Peynir","Tereyağı","Mum","Kaliteli bal"};
+        static readonly int[] Sale={20,22,25,18,10,25,40,35,8,12,18,28,38,30,190,180,110,115,65,85};
         Save data;
         readonly Dictionary<GameObject,Placed> objects=new Dictionary<GameObject,Placed>();
         sealed class Roamer { public Transform body; public Placed p; public Vector3 target; public float wait; }
@@ -62,6 +62,8 @@ namespace IdealFarm
             { if(!string.IsNullOrEmpty(raw)) PlayerPrefs.SetString(Key+".recovery",raw); data=new Save(); migrate=false; }
             if(!string.IsNullOrEmpty(raw)&&!PlayerPrefs.HasKey(Key+".beforeLivingEconomy")){PlayerPrefs.SetString(Key+".beforeLivingEconomy",raw);PlayerPrefs.Save();}
             if(!string.IsNullOrEmpty(raw)&&!PlayerPrefs.HasKey(Key+".beforePrecisionPlacement")){PlayerPrefs.SetString(Key+".beforePrecisionPlacement",raw);PlayerPrefs.Save();}
+            if(!string.IsNullOrEmpty(raw)&&!PlayerPrefs.HasKey(Key+".beforeLocalRelease")){PlayerPrefs.SetString(Key+".beforeLocalRelease",raw);PlayerPrefs.Save();}
+            if(!string.IsNullOrEmpty(raw)&&!PlayerPrefs.HasKey(Key+".beforeOrchardPlacement")){PlayerPrefs.SetString(Key+".beforeOrchardPlacement",raw);PlayerPrefs.Save();}
             data.inventory=Expand(data.inventory);
             if(data.orders==null)data.orders=new List<MarketOrder>();
             if(data.orders.Any(o=>o==null||o.product<0||o.product>=Names.Length||o.remaining<=0||o.remaining>MaxOrderQty||o.price<=0||o.price>MaxOrderPrice)){Debug.LogError("Invalid local market orders; original save preserved.");data=null;enabled=false;return;}
@@ -82,7 +84,7 @@ namespace IdealFarm
             {
                 if(p==null||p.type<0||p.type>=items.Length) continue;
                 if(!CanBuild(p.type)||!Allowed(p.x,p.z,p.type)||valid.Any(q=>Occupied(p.x,p.z,p.type,q))||valid.Count>=80)
-                { if(migrate) refund+=items[p.type].price; continue; }
+                { if(migrate){refund+=items[p.type].price;continue;} Debug.LogError("Invalid saved placement; original save preserved.");data=null;enabled=false;return; }
                 if(migrate) { p.last=now; p.work=Animal(p.type)?0:Mathf.Clamp(items[p.type].seconds-(float)(p.ready-now),0,items[p.type].seconds); p.fedUntil=0; p.fertUntil=0; }
                 if(p.type>=9&&(p.craftCount<0||p.craftCount>20||(p.craftCount>0&&(p.craftRecipe<0||p.craftRecipe>=Recipes.Length||Recipes[p.craftRecipe].facility!=p.type)))){Debug.LogError("Invalid saved craft queue; original save preserved.");data=null;enabled=false;return;}
                 if(float.IsNaN(p.work)||float.IsInfinity(p.work)) p.work=0;
@@ -98,7 +100,7 @@ namespace IdealFarm
             CreateDailyBoard();
             FindVillageBuildings();
             message="Çiftliğine hoş geldin! B ile inşa et, E ile etkileşime gir.";
-            Debug.Log("IDEAL_FARM_PREMIUM_RUNTIME_READY");
+            Debug.Log("IDEAL_FARM_LOCAL_RELEASE_READY");
         }
         void StarterSupplies() { if(data.profession==2) data.inventory[Feed]+=8; if(data.profession==0||data.profession==1) data.inventory[Fert]+=4; }
         void Persist(){ if(data==null||switching)return; PlayerPrefs.SetString(Key,JsonUtility.ToJson(data)); PlayerPrefs.Save(); }
@@ -126,10 +128,17 @@ namespace IdealFarm
         }
         // Existing saved cells keep their original coordinates. Edge cells use the
         // inner perimeter of the fence (x=42, z=40), rather than extending outside it.
-        // Legacy cells stay exactly where they were. New crop positions use half-metre units.
+        // Legacy cells stay exactly where they were. Fine placements use half-metre units.
         const int FineBase=1000;
         static bool Fine(int v)=>v>=920&&v<=1080;
         static bool CropPlot(int t)=>t==3||t==4;
+        static bool FruitTree(int t)=>t>=0&&t<=2;
+        static bool AnimalPlot(int t)=>t==5||t==6;
+        static bool PrecisePlacement(int t)=>FruitTree(t)||CropPlot(t)||AnimalPlot(t);
+        static bool SamePlacementGroup(int a,int b)=>(FruitTree(a)&&FruitTree(b))||(CropPlot(a)&&CropPlot(b))||(AnimalPlot(a)&&AnimalPlot(b));
+        static float PlacementHalf(int t)=>CropPlot(t)?1.75f:FruitTree(t)?1.60f:HalfFootprint(t);
+        static float PlacementGap(int a,int b)=>CropPlot(a)&&CropPlot(b)?0f:.05f;
+        static float SnapSpacing(int a,int b)=>Mathf.Ceil((PlacementHalf(a)+PlacementHalf(b)+PlacementGap(a,b))*2f-.0001f)*.5f;
         static int FineCode(float v)=>FineBase+Mathf.RoundToInt(v*2f);
         static float CellX(int x)=>Fine(x)?(x-FineBase)*.5f:Mathf.Abs(x)==8?Mathf.Sign(x)*39.5f:x*Grid;
         static float CellZ(int z)=>Fine(z)?(z-FineBase)*.5f:Mathf.Abs(z)==8?Mathf.Sign(z)*37.5f:z*Grid;
@@ -142,8 +151,8 @@ namespace IdealFarm
         {
             if(Fine(x)||Fine(z))
             {
-                if(!Fine(x)||!Fine(z)||!CropPlot(type))return false;
-                float cx=CellX(x),cz=CellZ(z),half=1.75f;
+                if(!Fine(x)||!Fine(z)||!PrecisePlacement(type))return false;
+                float cx=CellX(x),cz=CellZ(z),half=PlacementHalf(type);
                 if(Mathf.Abs(cx)+half>41.9f||Mathf.Abs(cz)+half>39.9f)return false;
                 // Keep the main and cross paths clear, and reserve the farmhouse area.
                 if(Mathf.Abs(cx)<2.1f+half||Mathf.Abs(cz)<2f+half)return false;
@@ -159,9 +168,9 @@ namespace IdealFarm
             if(p.x==x&&p.z==z)return true;
             if(Fine(x)||Fine(z)||Fine(p.x)||Fine(p.z))
             {
-                float a=CropPlot(type)?1.75f:HalfFootprint(type);
-                float b=CropPlot(p.type)?1.75f:HalfFootprint(p.type);
-                float gap=CropPlot(type)&&CropPlot(p.type)?0f:.05f;
+                float a=PlacementHalf(type);
+                float b=PlacementHalf(p.type);
+                float gap=PlacementGap(type,p.type);
                 return Mathf.Abs(CellX(x)-CellX(p.x))<a+b+gap-.0001f&&Mathf.Abs(CellZ(z)-CellZ(p.z))<a+b+gap-.0001f;
             }
             if(!EdgeCell(x,z)&&!EdgeCell(p.x,p.z))return false;
@@ -233,7 +242,7 @@ namespace IdealFarm
         {
             float scale=UiScale;Vector2 gui=new Vector2(screen.x,Screen.height-screen.y)/scale;
             float r=Mathf.Clamp(Mathf.Min(Screen.width,Screen.height)*.105f,38f,90f);
-            return page!=0||data.profession<0||gui.y<76||gui.y>UiH-95||(ToastVisible&&new Rect((UiW-500)/2,80,500,36).Contains(gui))||Vector2.Distance(screen,new Vector2(r+22,r+22))<r*1.3f;
+            return page!=0||data.profession<0||gui.y<76||gui.y>UiH-95||(ToastVisible&&new Rect((UiW-500)/2,80,500,36).Contains(gui))||(rangeVisible&&new Rect((UiW-440)/2,124,440,45).Contains(gui))|| (nearby!=null&&nearKind==1&&nearby.type<8&&new Rect(UiW-248,90,236,112).Contains(gui)) ||(new Rect((UiW-210)/2,UiH-127,210,36).Contains(gui)&&build<0&&NearestReady()!=null)||Vector2.Distance(screen,new Vector2(r+22,r+22))<r*1.3f;
         }
         bool Hit(Vector2 screen,out RaycastHit hit)
         {
@@ -244,7 +253,7 @@ namespace IdealFarm
             if(build<0||!ghost||OverUI(screen))return;
             if(!Hit(screen,out var hit)){hasCell=false;cellValid=false;ghost.SetActive(false);footprint.SetActive(false);return;}
             Vector3 local=farm.ToFarmLocal(hit.point);
-            if(CropPlot(build))
+            if(PrecisePlacement(build))
             {
                 // Intersect the local ground plane, not the top of existing objects.
                 var ray=player.followCamera.ScreenPointToRay(screen);
@@ -252,15 +261,15 @@ namespace IdealFarm
                 if(!plane.Raycast(ray,out float enter)){hasCell=false;cellValid=false;ghost.SetActive(false);footprint.SetActive(false);return;}
                 local=farm.ToFarmLocal(ray.GetPoint(enter));
                 cellX=FineCode(Mathf.Clamp(local.x,-40f,40f));cellZ=FineCode(Mathf.Clamp(local.z,-38f,38f));
-                // Magnetically align to an existing crop edge if the pointer is close.
+                // Magnetically align to nearby placements of the same group.
                 float best=1.1f*1.1f;int bestX=cellX,bestZ=cellZ;
                 foreach(var p in data.placed)
                 {
-                    if(!CropPlot(p.type))continue;
-                    float px=CellX(p.x),pz=CellZ(p.z);
+                    if(!SamePlacementGroup(build,p.type))continue;
+                    float px=CellX(p.x),pz=CellZ(p.z),spacing=SnapSpacing(build,p.type);
                     for(int k=0;k<4;k++)
                     {
-                        float x=px+(k==0?3.5f:k==1?-3.5f:0f),z=pz+(k==2?3.5f:k==3?-3.5f:0f);
+                        float x=px+(k==0?spacing:k==1?-spacing:0f),z=pz+(k==2?spacing:k==3?-spacing:0f);
                         float d=(x-local.x)*(x-local.x)+(z-local.z)*(z-local.z);
                         if(d>=best)continue;
                         int xx=FineCode(x),zz=FineCode(z);
@@ -272,8 +281,8 @@ namespace IdealFarm
             }
             else {cellX=SnapX(local.x);cellZ=SnapZ(local.z);}
             hasCell=true;
-            cellValid=(CropPlot(build)||(hit.collider.GetComponentInParent<FarmPlotModule>()==farm&&hit.collider.gameObject.name=="Farm ground 100m"))&&Mathf.Abs(local.x)<41.9f&&Mathf.Abs(local.z)<39.9f&&ValidCell(cellX,cellZ);
-            var pos=CellPosition(cellX,cellZ);float side=CropPlot(build)?3.5f:EdgeCell(cellX,cellZ)?HalfFootprint(build)*2f:4.6f;footprint.transform.localScale=new Vector3(side,.08f,side);ghost.transform.localPosition=pos;footprint.transform.localPosition=pos+Vector3.up*.06f;
+            cellValid=(PrecisePlacement(build)||(hit.collider.GetComponentInParent<FarmPlotModule>()==farm&&hit.collider.gameObject.name=="Farm ground 100m"))&&Mathf.Abs(local.x)<41.9f&&Mathf.Abs(local.z)<39.9f&&ValidCell(cellX,cellZ);
+            var pos=CellPosition(cellX,cellZ);float side=PrecisePlacement(build)?PlacementHalf(build)*2f:EdgeCell(cellX,cellZ)?HalfFootprint(build)*2f:4.6f;footprint.transform.localScale=new Vector3(side,.08f,side);ghost.transform.localPosition=pos;footprint.transform.localPosition=pos+Vector3.up*.06f;
             Material m=cellValid?ghostGreen:ghostRed;
             if(appliedGhost!=m) { foreach(var r in ghost.GetComponentsInChildren<Renderer>(true)) { var mats=r.sharedMaterials; for(int j=0;j<mats.Length;j++)mats[j]=m;r.sharedMaterials=mats;r.SetPropertyBlock(null); } footprint.GetComponent<Renderer>().sharedMaterial=m;appliedGhost=m; }
             ghost.SetActive(true);footprint.SetActive(true);
@@ -296,7 +305,12 @@ namespace IdealFarm
             if(Input.GetKeyDown(KeyCode.I))TogglePage(3);
             if(Input.GetKeyDown(KeyCode.K))TogglePage(4);
             if(Input.GetKeyDown(KeyCode.C))TogglePage(5);
-            if(Input.GetKeyDown(KeyCode.E)&&page==0&&build<0)Interact();
+            if(page==0&&build<0){
+                if(Input.GetKeyDown(KeyCode.E)){
+                    var ready=NearestReady();if(nearKind>=2)Interact();else if(ready!=null)CollectTarget(ready);else Interact();
+                    nextRepeatHarvest=Time.unscaledTime+.40f;
+                }else if(Input.GetKey(KeyCode.E)&&nearKind<2)RepeatHarvest();
+            }
             if(page==0 && build>=0)
             {
                 if(Input.GetMouseButtonDown(1))CancelBuild();
@@ -319,7 +333,7 @@ namespace IdealFarm
         }
         void Harvest()
         {
-            Tick();if(selected==null||selected.type>=8||!InReach(selected)||selected.work<items[selected.type].seconds)return;
+            Tick();if(selected==null||selected.type>=8||!InHarvestReach(selected)||selected.work<items[selected.type].seconds)return;
             int t=selected.type;if(data.inventory[t]>=int.MaxValue-1||(Animal(t)&&data.inventory[Fert]>=int.MaxValue-1)||(t==7&&data.inventory[Wax]>=int.MaxValue-1))return; data.inventory[t]++;if(Animal(t))data.inventory[Fert]++;if(t==7)data.inventory[Wax]++;selected.work=0;selected.last=Now;int xp=HarvestXp()+(data.foodUntil>Now?1:0)+(data.candleUntil>Now?1:0);data.xp+=xp;Persist();message="+1 "+Names[t]+(Animal(t)?"  •  +1 Gübre":t==7?"  •  +1 Balmumu":"")+"  •  +"+xp+" XP";
         }
         int SupplyPrice(int i)=>i==Feed?8:i==Fert?10:0;
@@ -359,7 +373,7 @@ namespace IdealFarm
         void Sell(int i,int quantity)
         {
             if(page!=2||!NearMerchant()||i<0||i>=Sale.Length||!NpcBuys(i)||quantity<=0||quantity>data.inventory[i])return;
-            long gross=(long)Sale[i]*quantity,fee=MerchantFee(gross),total=MerchantTotal(gross,true);
+            long gross=(long)NpcSellBase(i)*quantity,fee=MerchantFee(gross),total=MerchantTotal(gross,true);
             if(total>int.MaxValue-data.money)return;
             data.money+=(int)total;data.inventory[i]-=quantity;Persist();
             message=quantity+" × "+Names[i]+" satıldı • +"+total+" İD (komisyon "+fee+")";
@@ -379,6 +393,29 @@ namespace IdealFarm
         Placed nearby;
         int nearKind; // 1 production, 2 NPC, 3 house
         const float Reach=3.5f;
+        const float HarvestReach=10f;
+        float nextRepeatHarvest;
+        bool InHarvestReach(Placed p){var t=ObjectAnchor(p);return t&&Distance(t.position)<=HarvestReach;}
+        bool ReadyToCollect(Placed p)=>p!=null&&p.type!=8&&(p.type>=9?(p.craftCount>0&&p.craftReady<=Now&&p.craftRecipe>=0&&p.craftRecipe<Recipes.Length):p.work>=items[p.type].seconds);
+        void CollectTarget(Placed p)
+        {
+            if(page!=0||build>=0||switching||!data.placed.Contains(p))return;
+            Tick();if(!ReadyToCollect(p))return;
+            if(!InHarvestReach(p)){message="Ürüne yaklaşmalısın (10 m).";return;}
+            selected=p;if(p.type>=9)CollectCraft();else Harvest();
+        }
+        Placed NearestReady()
+        {
+            Placed best=null;float dist=HarvestReach;
+            foreach(var p in data.placed){if(!ReadyToCollect(p))continue;var a=ObjectAnchor(p);if(!a)continue;float d=Distance(a.position);if(d<=dist){dist=d;best=p;}}
+            return best;
+        }
+        void RepeatHarvest()
+        {
+            if(page!=0||build>=0||Time.unscaledTime<nextRepeatHarvest)return;
+            nextRepeatHarvest=Time.unscaledTime+.18f;
+            var p=NearestReady();if(p!=null)CollectTarget(p);
+        }
         float UiScale=>Mathf.Max(.1f,Mathf.Min(Screen.width/1100f,Screen.height/680f));
         float UiW=>Screen.width/UiScale;
         float UiH=>Screen.height/UiScale;
@@ -386,7 +423,7 @@ namespace IdealFarm
         Texture2D panelTex,cardTex,buttonTex,hoverTex,disabledTex,trackTex,fillTex;
         Texture2D[] icons;
         GUIStyle panelStyle,cardStyle,disabledStyle,buttonStyle,accentStyle,headerStyle,labelStyle,smallStyle,numberStyle,centerStyle,selectedMarketText;
-        static readonly string[] ItemLabels={"Kırmızı elma ağacı","Yeşil elma ağacı","Armut ağacı","Buğday tarlası","Ot tarlası","Tavuk","Koyun","Arı kovanı","Çiçek bahçesi","Değirmen","Fırın","Reçel atölyesi","Mandıra","Yem atölyesi","Gübre tesisi"};
+        static readonly string[] ItemLabels={"Kırmızı elma ağacı","Yeşil elma ağacı","Armut ağacı","Buğday tarlası","Ot tarlası","Tavuk","Koyun","Arı kovanı","Çiçek bahçesi","Değirmen","Fırın","Reçel atölyesi","Mandıra","Yem atölyesi","Gübre tesisi","Bal işleme atölyesi","Balmumu atölyesi"};
         static readonly string[] JobNames={"Meyvecilik","Tarımcılık","Hayvancılık","Arıcılık"};
         static readonly string[] JobDesc={"Meyve bahçeni kur, ağaçlarını gübrele ve meyvelerini topla.","Buğday ve ot yetiştir. Hayvancılar için yem hazırla.","Hayvanlarını besle. Süt, yumurta ve gübre üret.","Kovanlarını kur. Çiçeklerle bal üretimini hızlandır."};
         static readonly int[] JobIcon={0,3,6,7};
@@ -532,11 +569,12 @@ namespace IdealFarm
         void TogglePage(int value){if(data.profession<0)return;CancelBuild();SetPage(page==value?0:value);}
         void RequestVillage(bool enter)
         {
+            if(enter&&Now<data.villageJoinAfter){message="Yeni köy için kalan süre: "+TimeSpan.FromSeconds(data.villageJoinAfter-Now).ToString(@"d\d\ hh\s\ mm\m");return;}
             string dest=enter?"VillagePlay":"SoloFarmPlay";
             if(!Application.CanStreamedLevelBeLoaded(dest)){message="Sahne build listesinde yok: "+dest;return;}
             if(!enter&&!CanCancelVillageOrders()){message="Köy ilanlarını iptal etmek için envanter veya bakiyede yer aç.";return;}
             if(!enter&&!ReturnPrivateStock()){message="Kişisel depon iade edilemedi; önce envanterini boşalt.";return;}
-            if(!enter)CancelVillageOrders();Tick();Persist();PlayerPrefs.SetInt(VillageKey,enter?1:0);PlayerPrefs.Save();pendingScene=dest;player.InputBlocked=true;
+            if(!enter){CancelVillageOrders();data.villageJoinAfter=Now+96L*3600;}Tick();Persist();PlayerPrefs.SetInt(VillageKey,enter?1:0);PlayerPrefs.Save();pendingScene=dest;player.InputBlocked=true;
         }
         void ChangeSceneNow()
         {
@@ -602,7 +640,9 @@ namespace IdealFarm
                 var q=cam.WorldToScreenPoint(t.position+Vector3.up*height);if(q.z<=0)continue;
                 float x=q.x/UiScale,y=(Screen.height-q.y)/UiScale+Mathf.Sin(Time.unscaledTime*3f+p.x)*3;
                 if(x<20||x>UiW-20||y<76||y>UiH-90)continue;
-                Box(new Rect(x-18,y-18,36,36),panelStyle);ProductIcon(new Rect(x-15,y-15,30,30),p.type>=9?Recipes[p.craftRecipe].output:p.type);
+                var badge=new Rect(x-18,y-18,36,36);bool inRange=InHarvestReach(p);
+                Box(badge,inRange?panelStyle:disabledStyle);ProductIcon(new Rect(x-15,y-15,30,30),p.type>=9?Recipes[p.craftRecipe].output:p.type);
+                if(build<0&&!OverUI(new Vector2(x*UiScale,Screen.height-y*UiScale))&&GUI.Button(badge,GUIContent.none,GUIStyle.none))CollectTarget(p);
             }
             VillageBadge(cam,dailyBoard,"Günlük siparişler",2.6f);
             if(InVillage){VillageBadge(cam,vaultAnchor,"Köy kasası",2.1f);VillageBadge(cam,depotAnchor,"Ortak depo",3.8f);VillageBadge(cam,projectAnchor,"Köy projeleri",2.8f);}
@@ -617,6 +657,7 @@ namespace IdealFarm
             if(farmMusic&&Button(new Rect(UiW-191,UiH-84,84,34),farmMusic.mute?"Ses: Kapalı":"Ses: Açık"))ToggleMusic();
             if(Button(new Rect(UiW-100,UiH-84,40,34),"+"))player.zoom=Mathf.Max(6,player.zoom-1.5f);if(Button(new Rect(UiW-54,UiH-84,40,34),"−"))player.zoom=Mathf.Min(18,player.zoom+1.5f);
             if(build>=0){var r=new Rect((UiW-510)/2,UiH-87,510,74);Box(r,panelStyle);Label(new Rect(r.x+12,r.y+5,r.width-24,23),ItemLabels[build]+" · "+(data.money<items[build].price?"Yetersiz Bakiye":cellLocked&&cellValid?"Uygun konum":"Araziye tıkla"),centerStyle);if(Button(new Rect(r.x+10,r.y+34,240,34),"Yerleştir",cellLocked&&hasCell&&cellValid&&ValidCell(cellX,cellZ),true))Place();if(Button(new Rect(r.x+260,r.y+34,240,34),"Vazgeç [ESC]"))CancelBuild();return;}
+            if(NearestReady()!=null && GUI.RepeatButton(new Rect((UiW-210)/2,UiH-127,210,36),"Yakındakileri topla",buttonStyle))RepeatHarvest();
             if(nearKind!=0){var r=new Rect((UiW-410)/2,UiH-83,410,66);Box(r,panelStyle);if(Button(new Rect(r.x+8,r.y+8,r.width-16,50),"[E]  "+Prompt(),true,true))Interact();}
             if(ToastVisible){Box(new Rect((UiW-500)/2,80,500,36),panelStyle);Label(new Rect((UiW-484)/2,81,484,34),message,smallStyle);}
             if(nearby!=null&&nearKind==1&&nearby.type<8){int t=nearby.type;var r=new Rect(UiW-248,90,236,t==7?112:85);Box(r,panelStyle);Label(new Rect(r.x+10,r.y+4,216,28),ItemLabels[t],labelStyle);Bar(new Rect(r.x+10,r.y+36,216,10),nearby.work/items[t].seconds);Label(new Rect(r.x+10,r.y+50,216,28),Animal(t)&&nearby.fedUntil<=Now?"Aç · üretim durdu":"Üretim %"+Mathf.FloorToInt(100*nearby.work/items[t].seconds),smallStyle);if(t==7)Label(new Rect(r.x+10,r.y+79,216,28),HasFlowers(nearby)?"Çiçek bonusu: +%25":"Çiçek bonusu: yok",smallStyle);}
@@ -627,7 +668,7 @@ namespace IdealFarm
         {
             if(i<0||i>=Names.Length)return 0;
             if(marketSelling&&!NpcBuys(i))return 0;
-            if(marketSelling)return MerchantMaxQuantity(data.inventory[i],Sale[i],(long)int.MaxValue-data.money,true);
+            if(marketSelling)return MerchantMaxQuantity(data.inventory[i],NpcSellBase(i),(long)int.MaxValue-data.money,true);
             if(!SupplyAllowed(i))return 0;
             return MerchantMaxQuantity(Mathf.Min(DailySupplyLeft(i),int.MaxValue-data.inventory[i]),SupplyPrice(i),data.money,false);
         }
@@ -657,17 +698,17 @@ namespace IdealFarm
             {
                 int i=options[row];float yy=ly+row*38;
                 if(Button(new Rect(lx,yy,372,35),"",true,marketItem==i)){marketItem=i;marketQuantity=1;}
-                Icon(new Rect(lx+5,yy+3,29,29),i);
+                ProductIcon(new Rect(lx+5,yy+3,29,29),i);
                 // Selected rows have a light background; retain dark readable text.
                 var textStyle=marketItem==i?selectedMarketText:smallStyle;
                 Label(new Rect(lx+39,yy+1,210,33),Names[i]+" ×"+data.inventory[i],textStyle);
-                Label(new Rect(lx+248,yy+1,119,33),(marketSelling?Sale[i]:SupplyPrice(i))+" İD baz",textStyle);
+                Label(new Rect(lx+248,yy+1,119,33),(marketSelling?NpcSellBase(i):SupplyPrice(i))+" İD baz",textStyle);
             }
-            int index=marketItem;int max=TradeMax(index);int unit=marketSelling?Sale[index]:SupplyPrice(index);
+            int index=marketItem;int max=TradeMax(index);int unit=marketSelling?NpcSellBase(index):SupplyPrice(index);
             marketQuantity=max==0?0:Mathf.Clamp(marketQuantity,1,max);
             float x=r.x+408,y=r.y+144;
             Box(new Rect(x,y,390,375),cardStyle);
-            Icon(new Rect(x+18,y+15,76,76),index);
+            ProductIcon(new Rect(x+18,y+15,76,76),index);
             Label(new Rect(x+108,y+12,260,40),Names[index],labelStyle);
             Label(new Rect(x+108,y+51,260,31),"Baz birim: "+unit+" İD",smallStyle);
             Label(new Rect(x+18,y+96,354,29),"Envanter: "+data.inventory[index]+" | Maks: "+max+(marketSelling?"":" | Günlük kalan: "+DailySupplyLeft(index)),smallStyle);
@@ -779,7 +820,7 @@ namespace IdealFarm
             if(Button(new Rect(x,y+165,770,50),"Oyuncu pazarı · Alım ve satış ilanları")) {OpenVillagePage(8);return;}
             if(Button(new Rect(x,y+227,770,50),InVillage?(leaveConfirm?"Ayrılmayı onayla":"Köyden ayrıl"):"Köy kur · Yerel önizleme",true,true))
             {if(InVillage&&!leaveConfirm)leaveConfirm=true;else{leaveConfirm=false;RequestVillage(!InVillage);}}
-            Label(new Rect(x,y+287,770,74),InVillage?"Ayrılırken kişisel depodaki ürünlerin iade edilir. Ortak bağışlar ve kasa köyde kalır.":"Davet, gerçek üyeler ve 96 saatlik bekleme sunucu aşamasında.",smallStyle);
+            Label(new Rect(x,y+287,770,74),InVillage?"Ayrılırken kişisel depodaki ürünlerin iade edilir. Ortak bağışlar ve kasa köyde kalır.":(Now<data.villageJoinAfter?"Yeni köy için kalan: "+Math.Ceiling((data.villageJoinAfter-Now)/3600.0)+" saat. Yerel test; sunucu doğrulaması yok.":"Davet ve gerçek üyeler sunucu aşamasında. Ayrılınca 96 saat beklenir (yerel test)."),smallStyle);
             if(leaveConfirm&&Button(new Rect(x,y+365,240,38),"Ayrılmaktan vazgeç"))leaveConfirm=false;
             if(Button(new Rect(x+270,y+365,500,38),"Günlük sipariş panosu"))SetPage(11);
             if(InVillage)Label(new Rect(x,y+409,770,26),"Köy projeleri: "+CompletedProjects+"/4 · "+ProjectSummary(),smallStyle);
@@ -861,22 +902,23 @@ namespace IdealFarm
             Label(new Rect(x,y+398,770,29),depotTab==0?"Kişisel ürünler ayrılırken geri döner.":"Bağışlanan ürünler ortak olur ve ayrılırken iade edilmez.",smallStyle);
         }
         // Living economy: same local profile; no network authority.
-        const int Wax=10,PremiumFeed=11,PremiumFert=12,Flour=13,Jam=14,Bread=15,Cheese=16,Butter=17,Candle=18;
+        const int Wax=10,PremiumFeed=11,PremiumFert=12,Flour=13,Jam=14,Bread=15,Cheese=16,Butter=17,Candle=18,QualityHoney=19;
         bool HasFeed=>data.inventory[Feed]>0||data.inventory[PremiumFeed]>0;
         bool HasFert=>data.inventory[Fert]>0||data.inventory[PremiumFert]>0;
         int[] Expand(int[] old){var a=new int[Names.Length];if(old!=null)Array.Copy(old,a,Math.Min(old.Length,a.Length));for(int i=0;i<a.Length;i++)a[i]=Mathf.Max(0,a[i]);return a;}
-        bool NpcBuys(int i)=>i>=0&&i<=6;
+        bool NpcBuys(int i)=>(i>=0&&i<=7)||i==Wax;
+        int NpcSellBase(int i)=>i==7?13:i==Wax?7:Sale[i];
         void RefreshDay(){long day=Now/86400;if(data.day<day){data.day=day;data.feedBought=0;data.fertBought=0;data.dailyMask=0;}}
         int DailySupplyLeft(int i)=>i==Feed?Mathf.Max(0,30-data.feedBought):i==Fert?Mathf.Max(0,20-data.fertBought):0;
         int depotProductPage,buildPage,inventoryPage,recipeIndex=-1;
         string craftQty="1",craftPrice="";
         static int Number(string text,int max){return int.TryParse(text,out int n)&&n>0&&n<=max?n:0;}
-        void ProductIcon(Rect r,int i){if(i<10)Icon(r,i);else{int[] map={7,8,9,3,0,3,6,6,7};Icon(r,map[i-10]);}}
+        void ProductIcon(Rect r,int i){if(i<10)Icon(r,i);else{int[] map={7,8,9,3,0,3,6,6,7,7};Icon(r,map[i-10]);}}
         void AddWorkshops()
         {
             var list=items.ToList();var root=new GameObject("Workshop templates (inactive)");root.SetActive(false);root.transform.SetParent(transform,false);
-            string[] colors={"C8B184","B98664","C18A79","DFD1AD","9FB17C","A68D6E"};
-            for(int i=0;i<6;i++){
+            string[] colors={"C8B184","B98664","C18A79","DFD1AD","9FB17C","A68D6E","E5BE63","B88A55"};
+            for(int i=0;i<colors.Length;i++){
                 var g=new GameObject(ItemLabels[i+9]);g.transform.SetParent(root.transform,false);
                 ProjectPart(g.transform,PrimitiveType.Cube,"Foundation",new Vector3(0,.12f,0),new Vector3(4.2f,.24f,4.2f),"AB9574");
                 ProjectPart(g.transform,PrimitiveType.Cube,"Workshop walls",new Vector3(0,1.35f,0),new Vector3(3.3f,2.5f,3.3f),colors[i],true);
@@ -885,7 +927,7 @@ namespace IdealFarm
                 ProjectPart(g.transform,PrimitiveType.Cube,"Window",new Vector3(1,1.65f,-1.69f),new Vector3(.7f,.7f,.12f),"A5D4D4");
                 if(i==0){var sail=ProjectPart(g.transform,PrimitiveType.Cube,"Mill sail",new Vector3(0,3.15f,-2.05f),new Vector3(4.2f,.22f,.18f),"E4CFA5");sail.transform.localRotation=Quaternion.Euler(0,0,45);var sail2=ProjectPart(g.transform,PrimitiveType.Cube,"Mill sail",new Vector3(0,3.15f,-2.05f),new Vector3(4.2f,.22f,.18f),"E4CFA5");sail2.transform.localRotation=Quaternion.Euler(0,0,-45);}
                 else ProjectPart(g.transform,PrimitiveType.Cube,"Chimney",new Vector3(.95f,3.25f,.65f),new Vector3(.5f,1.1f,.5f),"9A775F");
-                list.Add(new Item{name=ItemLabels[i+9],product="",price=new[]{250,300,250,300,220,220}[i],seconds=1,prefab=g});
+                list.Add(new Item{name=ItemLabels[i+9],product="",price=new[]{250,300,250,300,220,220,250,220}[i],seconds=1,prefab=g});
             }
             items=list.ToArray();
         }
@@ -897,7 +939,7 @@ namespace IdealFarm
                 Label(new Rect(c.x+88,y+4,400,32),ItemLabels[i],labelStyle);Label(new Rect(c.x+88,y+36,400,30),i>=9?"Üretim tesisi · Yaklaş ve E'ye bas":i==8?"10 m içindeki kovanlara +%25 hız":"Üretim: "+items[i].seconds+" sn (test)",smallStyle);
                 if(Button(new Rect(c.xMax-165,y+17,150,46),items[i].price+" İD · Seç",data.money>=items[i].price,true)){SelectBuild(i);return;}
             }
-            if(data.profession==3)Label(new Rect(r.x+30,r.y+310,r.width-60,95),"Arıcılık: Kovan ve çiçek bahçesi. Şu an arıcıya özel atölye yok. Bal ve balmumu diğer mesleklerin atölyelerinde kullanılır.",labelStyle);
+            
             if(Button(new Rect(r.x+22,r.y+475,180,40),"Önceki",buildPage>0))buildPage--;Label(new Rect(r.x+230,r.y+475,360,40),"Sayfa "+(buildPage+1)+" / "+pages+" · Çoklu yerleştirme",centerStyle);if(Button(new Rect(r.x+618,r.y+475,180,40),"Sonraki",buildPage+1<pages))buildPage++;
         }
         void DrawInventory(Rect r)
@@ -930,7 +972,10 @@ namespace IdealFarm
             new Recipe(13,Feed,6,12,new[]{3,4},new[]{1,1}),
             new Recipe(13,PremiumFeed,4,20,new[]{Feed,7},new[]{4,1}),
             new Recipe(14,PremiumFert,2,18,new[]{Fert,4},new[]{2,1}),
-            new Recipe(11,Candle,1,15,new[]{Wax},new[]{2})};
+            new Recipe(11,Candle,1,15,new[]{Wax},new[]{2}), // preserve existing queue index
+            new Recipe(15,QualityHoney,1,20,new[]{7},new[]{2}),
+            new Recipe(16,Candle,1,15,new[]{Wax},new[]{2}),
+            new Recipe(13,PremiumFeed,6,20,new[]{Feed,QualityHoney},new[]{4,1})};
         int RecipeMax(Recipe r){int n=20;for(int i=0;i<r.inputs.Length;i++)n=Mathf.Min(n,data.inventory[r.inputs[i]]/r.amounts[i]);return n;}
         long RefCost(Recipe r)=>r.inputs.Select((id,i)=>(long)Sale[id]*r.amounts[i]).Sum();
         string RecipeText(Recipe r)=>string.Join(" + ",r.inputs.Select((id,i)=>r.amounts[i]+" "+Names[id]))+" → "+r.count+" "+Names[r.output];
@@ -940,7 +985,7 @@ namespace IdealFarm
             for(int i=0;i<r.inputs.Length;i++)data.inventory[r.inputs[i]]-=r.amounts[i]*n;
             selected.craftRecipe=index;selected.craftCount=n;selected.craftReady=Now+(long)Math.Ceiling(r.seconds*n*(data.butterUntil>Now?.90:1.0));Persist();message="Üretim başladı.";
         }
-        void CollectCraft(){if(selected==null||!InReach(selected)||selected.craftCount<=0||selected.craftReady>Now||selected.craftRecipe<0||selected.craftRecipe>=Recipes.Length)return;var r=Recipes[selected.craftRecipe];long n=(long)r.count*selected.craftCount;if(n>int.MaxValue-data.inventory[r.output]){message="Envanter dolu.";return;}data.inventory[r.output]+=(int)n;selected.craftCount=0;selected.craftRecipe=-1;selected.craftReady=0;Persist();message="+"+n+" "+Names[r.output];}
+        void CollectCraft(){if(selected==null||!(page==0?InHarvestReach(selected):InReach(selected))||selected.craftCount<=0||selected.craftReady>Now||selected.craftRecipe<0||selected.craftRecipe>=Recipes.Length)return;var r=Recipes[selected.craftRecipe];long n=(long)r.count*selected.craftCount;if(n>int.MaxValue-data.inventory[r.output]){message="Envanter dolu.";return;}data.inventory[r.output]+=(int)n;selected.craftCount=0;selected.craftRecipe=-1;selected.craftReady=0;Persist();message="+"+n+" "+Names[r.output];}
         void DrawWorkshop(Rect box)
         {
             if(selected==null||!InReach(selected))return;float x=box.x+22,y=box.y+100;Label(new Rect(x,y,770,35),ItemLabels[selected.type],numberStyle);
@@ -954,7 +999,7 @@ namespace IdealFarm
             if(Button(new Rect(x,y+348,770,48),"Üretimi başlat · "+(n*r.seconds)+" sn",n>0&&n<=RecipeMax(r),true))StartCraft(recipeIndex,n);
         }
         [Serializable] public class MarketOrder{public int product,remaining,price;public bool buy,village;}
-        static readonly string[] MarketUse={"Reçel atölyesi · Meyveci","Reçel atölyesi · Meyveci","Reçel atölyesi · Meyveci","Değirmen ve yem atölyesi · Tarımcı","Yem ve gübre tesisleri · Tarımcı/Hayvancı","Fırın · Tarımcı","Mandıra · Hayvancı","Reçel, fırın ve kaliteli yem · Meyveci/Tarımcı","Hayvan besleme ve kaliteli yem · Hayvancı/Tarımcı","Bitkiler ve kaliteli gübre · Meyveci/Tarımcı/Hayvancı","Mum üretimi · Meyveci","Hayvan besleme · Hayvancı","Bitki gübreleme · Meyveci/Tarımcı","Fırın · Tarımcı","Bitki/kovan bonusu · Meyveci/Tarımcı/Arıcı","XP bonusu · Tüm meslekler","Hayvan üretim bonusu · Hayvancı","Atölye hız bonusu · Tüm atölyeler","XP bonusu · Tüm meslekler"};
+        static readonly string[] MarketUse={"Reçel atölyesi · Meyveci","Reçel atölyesi · Meyveci","Reçel atölyesi · Meyveci","Değirmen ve yem atölyesi · Tarımcı","Yem ve gübre tesisleri · Tarımcı/Hayvancı","Fırın · Tarımcı","Mandıra · Hayvancı","Reçel, fırın ve kaliteli yem · Meyveci/Tarımcı","Hayvan besleme ve kaliteli yem · Hayvancı/Tarımcı","Bitkiler ve kaliteli gübre · Meyveci/Tarımcı/Hayvancı","Mum üretimi · Arıcı/Meyveci","Hayvan besleme · Hayvancı","Bitki gübreleme · Meyveci/Tarımcı","Fırın · Tarımcı","Bitki/kovan bonusu · Meyveci/Tarımcı/Arıcı","XP bonusu · Tüm meslekler","Hayvan üretim bonusu · Hayvancı","Atölye hız bonusu · Tüm atölyeler","XP bonusu · Tüm meslekler","Yem atölyesi: 4 yem + 1 kaliteli bal → 6 kaliteli yem"};
         int marketTab,marketProduct,orderPage;bool listingBuy,listingVillage;string listingQty="1",listingPrice="35";
         const int MaxOrderQty=10000,MaxOrderPrice=100000;
         long OrderGross(MarketOrder o,int n)=>(long)o.price*n;
@@ -1007,7 +1052,7 @@ namespace IdealFarm
         {
             RefreshDay();float x=r.x+22,y=r.y+100;Label(new Rect(x,y,770,50),"Günlük köy siparişleri · 00:00 UTC yenilenir\nNPC ticareti değil; sınırlı görev teslimatı.",labelStyle);
             var products=DailyProducts[data.profession];for(int j=0;j<products.Length;j++){int i=products[j],n=3,reward=Sale[i]*n;float yy=y+62+j*85;bool done=(data.dailyMask&(1<<j))!=0;Box(new Rect(x,yy,770,76),cardStyle);ProductIcon(new Rect(x+8,yy+10,55,55),i);Label(new Rect(x+72,yy+4,450,35),n+" "+Names[i]+" · Ödül "+reward+" İD",labelStyle);Label(new Rect(x+72,yy+39,450,28),"Envanter "+data.inventory[i]+" / "+n,smallStyle);if(Button(new Rect(x+545,yy+14,215,46),done?"Teslim edildi":"Teslim et",!done&&data.inventory[i]>=n&&data.money<=int.MaxValue-reward,true)){data.inventory[i]-=n;data.money+=reward;data.dailyMask|=1<<j;Persist();message="Sipariş tamamlandı.";}}
-            Label(new Rect(x,y+335,770,52),"Her sipariş günde bir kez tamamlanabilir. Balı pazarda satabilir veya bu sınırlı göreve teslim edebilirsin.",smallStyle);
+            Label(new Rect(x,y+335,770,52),"Her sipariş günde bir kez tamamlanabilir. Balı pazarda, düşük fiyatla NPC’ye veya bu sınırlı göreve teslim edebilirsin.",smallStyle);
         }
 
         // Projects are local village assets, not personal belongings.
